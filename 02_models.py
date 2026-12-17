@@ -1,22 +1,38 @@
 import pandas as pd
+import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 
-from sklearn import linear_model
+# Logistic Regression 
+from sklearn.linear_model import LogisticRegression
 import statsmodels.api as sm
 
+# Decision Tree
 from sklearn.tree import DecisionTreeClassifier
 
+# Ensemble Models
 from sklearn.ensemble import RandomForestClassifier
 from xgboost import XGBClassifier
 
-from sklearn.model_selection import train_test_split
+# Split and Stratified CV
+from sklearn.model_selection import train_test_split, cross_val_score
 from sklearn.model_selection import StratifiedKFold, cross_validate
-from sklearn.metrics import classification_report, confusion_matrix, recall_score, make_scorer
+
+# Metrics
+from sklearn.metrics import classification_report, confusion_matrix, recall_score, precision_score, f1_score, make_scorer
+
 from sklearn.pipeline import make_pipeline
+
+# Resampling
+from imblearn.pipeline import Pipeline as ImbPipeline
+from imblearn.over_sampling import SMOTE 
+from imblearn.combine import SMOTEENN
+
+# Preprocessing
 from sklearn.preprocessing import StandardScaler
 from sklearn.utils.class_weight import compute_sample_weight
 
+# Feature Selection
 from sklearn.feature_selection import SelectFromModel
 from sklearn.inspection import permutation_importance
 
@@ -68,9 +84,10 @@ feature_names = X.columns.to_list()
 # * ----- Multinomial Logistic Regression ------------------------------------------
 X_train_scaled = StandardScaler().fit_transform(X_train)
 
+# ----- No Resampling (Class Weight Balanced only) ------
 model_lr = make_pipeline(
   StandardScaler(),
-  linear_model.LogisticRegression(max_iter=10000, class_weight="balanced", random_state=0)
+  LogisticRegression(max_iter=10000, class_weight="balanced", random_state=0)
 )
 model_lr.fit(X_train, y_train)
 
@@ -117,11 +134,47 @@ class_report_lr = classification_report(y_test, y_pred_lr, target_names=y_names)
 print("Classification Report: ")
 print(class_report_lr)
 
-# * ----- Decision Tree ----------------------------------------------------------------
-model_dt = make_pipeline(
-  StandardScaler(),
-  DecisionTreeClassifier(max_depth = 16, class_weight = "balanced", random_state = 0)
+# -------- Resampling (SMOTE) ------------------------
+# note: Resampling on the whole data introduces data leakage 
+# note: ^ SMOTE has seen the entire dataset, including samples that will be in test folds
+
+smt = SMOTE(random_state = 42)
+lr_smt_pipe = ImbPipeline([
+  ("scaler", StandardScaler()),
+  ("smote", smt),
+  ('classifier', LogisticRegression(max_iter=10000, class_weight = None, random_state = 42))
+])
+
+# SMOTE is only applied to training folds
+res_lr_smt = cross_validate(
+  lr_smt_pipe,
+  X_train,
+  y_train,
+  cv = 5,
+  scoring = scoring,
+  n_jobs = -1
 )
+
+for k in scoring:
+  s = res_lr_smt[f"test_{k}"]
+  print(f"{k:13s} {s.mean():.3f} ± {s.std():.3f}")
+
+# Comparison NO SMOTE vs SMOTE
+comparison = pd.DataFrame({
+    "without_smote": res["test_f1_macro"],
+    "with_smote": res_lr_smt["test_f1_macro"]
+})
+
+comparison["difference"] = (
+    comparison["with_smote"] - comparison["without_smote"]
+)
+
+print(comparison)
+
+# * ----- Decision Tree ----------------------------------------------------------------
+
+# ----- No Resampling ---------------
+model_dt = DecisionTreeClassifier(max_depth = 16, class_weight = "balanced", random_state = 0)
 model_dt.fit(X_train, y_train)
 
 y_pred_dt = model_dt.predict(X_test)
@@ -167,6 +220,38 @@ for k in scoring:
   print(f"{k:13s} {s.mean():.3f} ± {s.std():.3f}")
 
 # Full DT model higher metrics
+
+# -------- Resampling ------------
+
+dt_smt_pipe = ImbPipeline([
+  ("smote", smt),
+  ("classifier", DecisionTreeClassifier(max_depth = 16, class_weight = None, random_state=9))
+])
+
+res_dt_smt = cross_validate(
+  dt_smt_pipe,
+  X_train,
+  y_train,
+  cv = cv,
+  scoring = scoring,
+  n_jobs = -1
+)
+
+for k in scoring:
+  s = res_dt_smt[f"test_{k}"]
+  print(f"{k:13s} {s.mean():.3f} ± {s.std():.3f}")
+
+# TODO Investigate per class
+models_dt = {
+  "Without SMOTE": model_dt,
+  "With SMOTE": dt_smt_pipe
+}
+
+print("Class Labels:", np.unique(y_train))
+
+# Per-Class Scoring Metrics
+# For each class, calculate precision, recall, and F1 separately
+
 
 # * ----- Random Forest Classifier -----------------------------------------------------
 
